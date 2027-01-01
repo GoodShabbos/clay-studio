@@ -1,7 +1,10 @@
 """The studio: clay, shapes, light and camera. Runs on Blender's own engine (the `bpy` package), no Blender window needed.
 
 Directions: x is right, y is away from the viewer, z is up. The ground is z = 0. One unit is about the size of an apple;
-a whole piece should fit roughly within 3 wide and 3 high.
+a whole piece should fit roughly within 3 wide and 3 high. A scene is many pieces on a shared ground.
+
+How movement works: make(c) builds everything once. `settle` then bakes each part, dents and all, so a part keeps its own
+surface while it moves. After that a pose only moves, turns and stretches parts that are already made.
 """
 import contextlib
 import math
@@ -11,12 +14,31 @@ import bpy
 from mathutils import Euler, Vector
 
 from . import outlines
-from .palettes import PALETTES
+from .palettes import MOODS, PALETTES
 
 
 def _linear(hex_):
     c = [int(hex_[i:i + 2], 16) / 255 for i in (1, 3, 5)]
     return tuple(x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in c) + (1,)
+
+
+class Part:
+    """Something that can be posed: a named group, a placed piece, or a single shape."""
+
+    def __init__(self, studio, obj):
+        self.studio, self.obj = studio, obj
+        self.rest = obj.location.copy(), obj.rotation_euler.to_quaternion(), obj.scale.copy()
+
+    def __getitem__(self, name): return self.studio.part(name, self)
+
+    def pose(self, shift=(0, 0, 0), turn=(0, 0, 0), size=1, at=None):
+        """Move away from how it was made. shift: how far, in the space of whatever holds it. turn: degrees, in the part's own
+        directions, about its own `at`. size: a number, or (x, y, z) to squash and stretch. at: an exact place instead of shift."""
+        loc, rot, scale = self.rest; size = (size,) * 3 if isinstance(size, (int, float)) else size; o = self.obj
+        o.rotation_mode = "QUATERNION"; o.location = (Vector(at) if at is not None else loc) + Vector(shift)
+        o.rotation_quaternion = rot @ Euler(map(math.radians, turn)).to_quaternion()
+        o.scale = [a * max(b, .001) for a, b in zip(scale, size)]  # exactly 0 would break the light on it
+        return self
 
 
 class Studio:
@@ -25,24 +47,30 @@ class Studio:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         self.scene, self.palette, self.detail, self.dents = bpy.context.scene, PALETTES[palette], detail, dents
         self.rnd, self._mats, self._at = random.Random(seed), {}, [None]
+        self._parts, self._placed, self._view, self._mood, self._sky, self._rig, self._stands = {}, {}, None, "day", None, None, True; self._making, self._roots = [], []
         self.wobble = bpy.data.textures.new("wobble", "CLOUDS")
         self.wobble.noise_scale, self.wobble.noise_depth = .55, 1
 
     # ---- the clay itself ------------------------------------------------------------------------------------
     def clay(self, colour):
         """Matte, slightly uneven in colour, with thumb dents, dimples and a fine grain. Never shiny: shine reads as plastic."""
-        hex_ = self.palette.get(colour, colour)
+        name, _, glow = colour.partition("*"); hex_ = self.palette.get(name, name)
         if not hex_.startswith("#") or len(hex_) != 7:
             raise ValueError(f"unknown colour {colour!r}; use #RRGGBB or one of {', '.join(self.palette)}")
-        if hex_ in self._mats:
-            return self._mats[hex_]
-        m = bpy.data.materials.new(hex_); m.use_nodes = True
+        glow = float(glow or 0); key = f"{hex_}*{glow}" if glow else hex_
+        if key in self._mats:
+            return self._mats[key]
+        m = bpy.data.materials.new(key); m.use_nodes = True
         t = m.node_tree; b = t.nodes["Principled BSDF"].inputs; c = _linear(hex_)
         for k, v in {"Roughness": 1, "Specular IOR Level": 0, "Coat Weight": 0, "Sheen Weight": 0, "Subsurface Weight": 0}.items():
             b[k].default_value = v
-        where = t.nodes.new("ShaderNodeNewGeometry").outputs["Position"]
+        if glow: b["Emission Color"].default_value, b["Emission Strength"].default_value = c, glow
+        # the grain follows where each bit of clay was when it was made, so it does not slide about when the part moves
+        rest = t.nodes.new("ShaderNodeAttribute"); rest.attribute_name = "rest"
+        still = rest.outputs["Vector"]; info = t.nodes.new("ShaderNodeObjectInfo"); add = t.nodes.new("ShaderNodeVectorMath")
+        t.links.new(still, add.inputs[0]); t.links.new(info.outputs["Color"], add.inputs[1]); fresh = add.outputs[0]
 
-        def noise(size, depth, rough=.6):
+        def noise(size, depth, rough=.6, where=still):
             n = t.nodes.new("ShaderNodeTexNoise")
             n.inputs["Scale"].default_value, n.inputs["Detail"].default_value, n.inputs["Roughness"].default_value = size, depth, rough
             t.links.new(where, n.inputs["Vector"]); return n.outputs[0]
@@ -54,21 +82,86 @@ class Studio:
         last = None
         for size, depth, rough, strength, height in ((2.4, 1, .6, .3, .12), (7, 2, .6, .28, .035), (46, 3, .7, .3, .008)):
             n = t.nodes.new("ShaderNodeBump"); n.inputs["Strength"].default_value = min(1, strength * self.dents)
-            n.inputs["Distance"].default_value = height; t.links.new(noise(size, depth, rough), n.inputs["Height"])
+            n.inputs["Distance"].default_value = height; t.links.new(noise(size, depth, rough, fresh), n.inputs["Height"])
             if last: t.links.new(last, n.inputs["Normal"])
             last = n.outputs[0]
-        t.links.new(last, b["Normal"]); self._mats[hex_] = m
+        t.links.new(last, b["Normal"]); self._mats[key] = m
         return m
 
     # ---- placing --------------------------------------------------------------------------------------------
     @contextlib.contextmanager
-    def group(self, at=(0, 0, 0), turn=(0, 0, 0), size=1):
-        """Everything made inside moves, turns and grows together. Groups can sit inside groups."""
+    def group(self, at=(0, 0, 0), turn=(0, 0, 0), size=1, name=None):
+        """Everything made inside moves, turns and grows together. Groups can sit inside groups. Give it a name to pose it
+        later with c.part(name); it then turns about `at`, so put `at` at the joint (a shoulder, a neck, a hinge)."""
         e = bpy.data.objects.new("group", None); self.scene.collection.objects.link(e)
+        if name: e["part"] = name
         e.parent, e.location, e.rotation_euler, e.scale = self._at[-1], at, Euler(map(math.radians, turn)), (size,) * 3
         self._at.append(e)
         try: yield self
         finally: self._at.pop()
+
+    def part(self, which, inside=None):
+        """Find a named group so it can be posed. which: its name, or a shape you kept (b = c.ball(...); c.part(b))."""
+        if isinstance(which, Part): return which
+        key = (inside.obj.name if inside else "", which if isinstance(which, str) else which.name)
+        if key not in self._parts:
+            if isinstance(which, str):
+                among = [o for o in (inside.obj.children_recursive if inside else self.scene.objects) if "part" in o]
+                found = [o for o in among if o["part"] == which]
+                if not found: raise ValueError(f"no part is called {which!r}; there are: {', '.join(sorted({o['part'] for o in among})) or 'none'}")
+                which = found[0]
+            # one object, one Part: a second one made mid-movement would mistake the pose for how it was made
+            self._parts[key] = next((p for p in self._parts.values() if p.obj == which), None) or Part(self, which)
+        return self._parts[key]
+
+    def place(self, piece, at=(0, 0, 0), turn=0, size=1, name=None, stand=False, palette=None, **options):
+        """Put another piece (or a prop) into this one, without its stand. turn: degrees round. options go to its make().
+        Gives back a Part: bird = c.place("bird"); bird["head"].pose(turn=(0, 20, 0)). Repeats are nearly free."""
+        from .workshop import load
+        m = load(piece)
+        if piece in self._making: raise ValueError(f"{piece!r} is being placed inside itself; if a prop has the same name as your piece, rename your piece")
+        turn = (0, 0, turn) if isinstance(turn, (int, float)) else turn
+        fine = round(self.detail / max(size, .15), 3); key = (piece, repr(sorted(options.items())), stand, palette, fine, self.palette is not None and id(self.palette))
+        if key not in self._placed:
+            root = bpy.data.objects.new("group", None); self.scene.collection.objects.link(root)
+            keep = self.detail, self.palette, self._stands, self._at, self._view, self._mood, self._sky
+            self.detail, self._stands, self._at = fine, stand, [root]
+            if palette: self.palette = PALETTES[palette]
+            self._making.append(piece)
+            try: m.make(self, **options)
+            finally: self._making.pop(); self.detail, self.palette, self._stands, self._at, self._view, self._mood, self._sky = keep
+            self.settle(); self._placed[key] = root
+        else: root = self._copy(self._placed[key])
+        root["part"] = name or piece; root.parent = self._at[-1]; root.location, root.rotation_euler, root.scale = at, Euler(map(math.radians, turn)), (size,) * 3
+        if not self._making[1:]: self._roots.append(root)
+        return self.part(root)
+
+    def _copy(self, root):
+        made = {}
+        for o in [root, *root.children_recursive]:
+            n = o.copy(); made[o] = n; self.scene.collection.objects.link(n)  # shares the same clay, so it costs almost nothing
+            if o is not root:
+                n.parent = made[o.parent]
+                if n.type == "MESH": n.color = [self.rnd.uniform(-9, 9) for _ in range(3)] + [1]; n["base"] = list(n.color)
+        return made[root]
+
+    def settle(self):
+        """Bake every new part: its dents become part of it, and it can move without its surface changing."""
+        bpy.context.view_layer.update(); deps = bpy.context.evaluated_depsgraph_get()
+        new = [(o, bpy.data.meshes.new_from_object(o.evaluated_get(deps), depsgraph=deps)) for o in self.scene.objects if o.type == "MESH" and "done" not in o and "hole" not in o]
+        for o, me in new:
+            old = o.data; o.modifiers.clear(); o.data = me; o["done"] = 1; o.color = (0, 0, 0, 1)
+            n = len(me.vertices)
+            if n:
+                import numpy as np
+                v = np.empty(n * 3, "f"); me.vertices.foreach_get("co", v); w = np.array(o.matrix_world, "f")
+                v = v.reshape(-1, 3) @ w[:3, :3].T + w[:3, 3]; me.attributes.new("rest", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", v.ravel().astype("f"))
+            if not old.users: bpy.data.meshes.remove(old)
+        for h in [o for o in self.scene.objects if "hole" in o]: bpy.data.objects.remove(h, do_unlink=True)
+
+    def rest(self):
+        """Put every posed part back to how it was made."""
+        for p in self._parts.values(): p.pose()
 
     def _add(self, verts, faces, colour, at, turn, soft=0, smooth=3, lumpy=1.0):
         me = bpy.data.meshes.new("clay"); me.from_pydata(verts, [], faces); me.update()
@@ -81,7 +174,7 @@ class Studio:
             b = bpy_o.modifiers.new("soft", "BEVEL"); b.width, b.segments, b.limit_method, b.angle_limit = soft, 6, "ANGLE", math.radians(40)
         # remake the shape out of even lumps, rub it smooth, then push it slightly out of true
         thin = max(.006, min(d for d in bpy_o.dimensions if d > 0) / 7) if verts else .02
-        r = bpy_o.modifiers.new("lumps", "REMESH"); r.mode, r.voxel_size, r.use_smooth_shade = "VOXEL", min(self.detail, thin), True
+        r = bpy_o.modifiers.new("lumps", "REMESH"); r.mode, r.voxel_size, r.use_smooth_shade = "VOXEL", min(max(self.detail, max(bpy_o.dimensions) / 260), thin), True
         s = bpy_o.modifiers.new("rub", "SMOOTH"); s.factor, s.iterations = .5, smooth
         d = bpy_o.modifiers.new("hand", "DISPLACE"); d.texture, d.texture_coords, d.mid_level = self.wobble, "GLOBAL", .5
         d.strength = .05 * self.dents * lumpy
@@ -127,7 +220,7 @@ class Studio:
         me = bpy.data.meshes.new("hole"); me.from_pydata(v, [], f); me.update()
         import bmesh
         bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces); bm.to_mesh(me); bm.free()
-        h = bpy.data.objects.new("hole", me); self.scene.collection.objects.link(h); h.parent = o; h.hide_render = True
+        h = bpy.data.objects.new("hole", me); self.scene.collection.objects.link(h); h.parent = o; h.hide_render = True; h["hole"] = 1
         m = o.modifiers.new("hole", "BOOLEAN"); m.operation, m.object, m.solver = "DIFFERENCE", h, "EXACT"
         o.modifiers.move(len(o.modifiers) - 1, 1 if o.modifiers[0].type == "BEVEL" else 0)
 
@@ -181,54 +274,146 @@ class Studio:
         f += [tuple(reversed(range(V))), tuple(range(U * V, U * V + V))]
         return self._add(v, f, colour, at, turn, smooth=2, lumpy=.5)
 
+    def text(self, words, colour="hot", size=1, thick=.34, font="round", at=(0, 0, 0), turn=(0, 0, 0), arch=0, gap=.04, line=1.45, crooked=1, name="word"):
+        """Chunky letters standing on `at`, each its own lump of clay. colour: one, or a list to go through. size: height of a
+        capital. font: round, chunky, storybook or a .ttf file. arch: degrees the line bends up. crooked: 0 straight, 1 by hand.
+        Gives a list of Parts, one a letter, which turn about the middle of their feet; find them again with c.parts(name)."""
+        from .letters import layout
+        colours = [colour] if isinstance(colour, str) else list(colour); made = []; r = random.Random(words); letters = layout(words, size, font, gap, line)
+        if not letters: raise ValueError("there are no letters to make")
+        half = max(max(abs(x + p.bounds[0]), abs(x + p.bounds[2])) for _, p, x, _ in letters)
+        with self.group(at=at, turn=turn, name=name):
+            for i, (ch, shape, x, z) in enumerate(letters):
+                lean = r.uniform(-4, 4) * crooked; up = r.uniform(-.02, .02) * size * crooked; spin = r.uniform(-5, 5) * crooked
+                if arch:
+                    a = math.radians(arch) / 2; R = half / math.sin(a); q = x / half * a; x, z = (R + z) * math.sin(q), (R + z) * math.cos(q) - R * math.cos(a); lean += math.degrees(q)
+                with self.group(at=(x, 0, z + up), turn=(0, lean, spin), name=f"{name}{i}") as _:
+                    self.slab(shape, thick * size, colours[i % len(colours)], soft=.13 * size)
+                made.append(self.part(f"{name}{i}"))
+        return made
+
+    def parts(self, name):
+        """Every part called name0, name1, name2 ... in order, such as the letters of a text."""
+        out = []
+        have = {o["part"] for o in self.scene.objects if "part" in o}
+        while f"{name}{len(out)}" in have: out.append(self.part(f"{name}{len(out)}"))
+        if not out: raise ValueError(f"no parts are called {name}0, {name}1 ...")
+        return out
+
     def plinth(self, r=1.4, colour="base"):
         """The round stand under a piece. Its top is the ground (z = 0)."""
-        return self.turned([(0, -.6), (r, -.6), (r * 1.01, -.28), (r * .985, -.13), (r * .94, -.05), (r * .86, 0), (0, 0)], colour)
+        if not self._stands: return None  # placed in a scene, which has a ground of its own
+        o = self.turned([(0, -.6), (r, -.6), (r * 1.01, -.28), (r * .985, -.13), (r * .94, -.05), (r * .86, 0), (0, 0)], colour); o["stand"] = 1
+        return o
+
+    # ---- the set: ground, backdrop, mood, lamps, camera -------------------------------------------------------
+    def ground(self, w=12, d=9, colour="green", at=(0, 0, 0), thick=.5):
+        """A big soft-edged slab to stand a scene on. Its top is z = 0. Not counted when the camera frames the scene."""
+        pts = []
+        for i in range(72):
+            a = i * math.pi / 36; k = (abs(math.cos(a)) ** 4 + abs(math.sin(a)) ** 4) ** -.25 * (1 + .025 * math.sin(3 * a + 1) + .015 * math.sin(7 * a))
+            pts.append((w / 2 * k * math.cos(a), d / 2 * k * math.sin(a)))
+        o = self.slab(pts, thick, colour, at=(at[0], at[1], at[2] - thick / 2), turn=(-90, 0, 0), soft=.2); o["set"] = 1
+        return o
+
+    def backdrop(self, colour="blue", w=18, h=9, y=4.5, curve=2.5, thick=.3):
+        """A curved wall of clay behind everything, for sky or a room. Light passes through it, so it throws no shadow."""
+        pts = [(w / 2 * k / 20, -curve * (k / 20) ** 2) for k in range(-20, 21)]; pts += [(x, q + thick) for x, q in reversed(pts)]
+        o = self.slab(pts, h, colour, at=(0, y, h / 2 - .6), turn=(-90, 0, 0), soft=.05); o["set"] = 1; o.visible_shadow = False
+        return o
+
+    def sky(self, top, bottom=None):
+        """A plain painted background behind the clay, fading from top to bottom."""
+        self._sky = self._hex(top), self._hex(bottom or top)
+
+    def _hex(self, colour): return self.palette.get(colour, colour)
+
+    def mood(self, name):
+        """The time of day: day, morning, dusk, night or cosy."""
+        if name not in MOODS: raise ValueError(f"no mood is called {name!r}; there are: {', '.join(MOODS)}")
+        self._mood = name
+
+    def lamp(self, at, colour="#FFD08A", power=40, size=.3):
+        """A small light inside the scene: a lantern, a window, a fire. It lights what is near it; the lamp itself is not seen."""
+        l = bpy.data.lights.new("glow", "POINT"); l.shadow_soft_size, l.energy, l.color = size, power, _linear(self._hex(colour))[:3]
+        o = bpy.data.objects.new("glow", l); self.scene.collection.objects.link(o); o.parent, o.location = self._at[-1], at
+        return o
+
+    def camera(self, look=(0, 0, 1), wide=8, around=0, above=14, lens=24):
+        """Point the camera. look: the place in the middle of the picture. wide: how much fits from left to right there.
+        lens: 12 is flat and toy-like, 24 natural, 40 deep. Call it in move(c, t) with changing numbers to move the camera."""
+        self._view = dict(look=tuple(look), wide=wide, around=around, above=above, lens=lens)
 
     # ---- light, camera, picture -----------------------------------------------------------------------------
     def _lamp(self, at, size, power, colour, aim):
         l = bpy.data.lights.new("lamp", "AREA"); l.size, l.energy, l.color = size, power, _linear(colour)[:3]
-        o = bpy.data.objects.new("lamp", l); self.scene.collection.objects.link(o); o.location = at
+        o = bpy.data.objects.new("lamp", l); self.scene.collection.objects.link(o); o.location = at; o["rig"] = 1
         o.rotation_euler = (Vector(aim) - Vector(at)).to_track_quat("-Z", "Y").to_euler()
 
+    def _light(self, lo, hi):
+        """One lamp high on the left does most of the work; two big soft ones keep the shadows gentle."""
+        rig = (self._mood, *(round(x, 4) for x in (*lo, *hi)))
+        if rig == self._rig: return
+        for o in [o for o in self.scene.objects if "rig" in o]: bpy.data.objects.remove(o, do_unlink=True)
+        mid = (lo + hi) / 2; span = max((hi - lo).length / 3.6, .3); m = MOODS[self._mood]
+        for at, size, power, colour in m["lamps"]:
+            self._lamp([mid[i] + at[i] * span for i in range(3)], size * span, power * span * span, colour, mid)
+        w = bpy.data.worlds.new("sky"); self.scene.world = w; w.use_nodes = True; b = w.node_tree.nodes["Background"].inputs
+        b[0].default_value, b[1].default_value = _linear(m["sky"] or self.palette["sky"]), m["soft"]; self._rig = rig
+
     def bounds(self):
-        """The outermost corners of every part made so far, as it will be seen."""
-        bpy.context.view_layer.update(); deps = bpy.context.evaluated_depsgraph_get(); pts = []
-        for o in self.scene.objects:
-            if o.type != "MESH" or o.hide_render: continue
-            e = o.evaluated_get(deps)
-            pts += [e.matrix_world @ Vector(c) for c in e.bound_box]
+        """The outermost corners of every part made so far, as it will be seen. The ground and backdrop do not count."""
+        self.settle(); bpy.context.view_layer.update(); all_ = [o for o in self.scene.objects if o.type == "MESH" and not o.hide_render]
+        pts = [o.matrix_world @ Vector(c) for o in [o for o in all_ if "set" not in o] or all_ for c in o.bound_box]
         if not pts: raise ValueError("there is nothing to photograph yet: make() added no shapes")
         return pts
 
+    def freshen(self, k, amount):
+        """Press the surface again for pose number k, the gentle flicker of real stop-motion. amount: 0 none, 1 clearly seen."""
+        r = random.Random(k % 4)
+        for o in self.scene.objects:
+            if o.type == "MESH": b = o.get("base", (0, 0, 0)); o.color = [b[i] + r.uniform(-.06, .06) * amount for i in range(3)] + [1]
+
+    def aim(self, size=(1000, 1000), samples=48, around=0, above=14, margin=1.12, points=None, still=False, lit=None):
+        """Set the lights and the camera without taking the picture. points: frame these corners instead of what is there now.
+        still: with points, centre on them too (a film); without it a piece keeps turning about its middle. lit: corners to light."""
+        sc = self.scene; self.settle(); pts = points or self.bounds(); W, H = size
+        lo, hi = (Vector(f(p[i] for p in pts) for i in range(3)) for f in (min, max)); mid = (lo + hi) / 2
+        self._light(*((Vector(f(p[i] for p in lit) for i in range(3)) for f in (min, max)) if lit else (lo, hi)))
+        co = sc.camera
+        if not co: co = bpy.data.objects.new("camera", bpy.data.cameras.new("camera")); sc.collection.objects.link(co); sc.camera = co
+        cam = co.data; cam.clip_end = 2000; v = self._view
+        if v: around, above = v["around"], v["above"]
+        a, e = math.radians(around), math.radians(above); away = Vector((math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)))
+        if v:
+            cam.sensor_fit = "HORIZONTAL"; cam.angle = math.radians(v["lens"]); co.location = Vector(v["look"]) + away * (v["wide"] / 2 / math.tan(cam.angle / 2))
+        else:
+            cam.sensor_fit = "HORIZONTAL" if W >= H else "VERTICAL"; cam.angle = math.radians(12)
+            right = Vector((math.cos(a), math.sin(a), 0)); up = right.cross(-away); pts = [p - mid for p in pts]
+            if not points or still:  # centre what the camera sees; a turning piece keeps one centre instead
+                shift = sum((d * (min(p.dot(d) for p in pts) + max(p.dot(d) for p in pts)) / 2 for d in (right, up)), Vector((0, 0, 0)))
+                pts = [p - shift for p in pts]; mid = mid + shift
+            need = max(max(abs(p.dot(right)) for p in pts) * 2 * (max(W, H) / W), max(abs(p.dot(up)) for p in pts) * 2 * (max(W, H) / H)) * margin
+            co.location = mid + away * (need / 2 / math.tan(cam.angle / 2) + (hi - lo).length / 4)
+        co.rotation_euler = (-away).to_track_quat("-Z", "Y").to_euler()
+        r = sc.render; r.engine = "CYCLES"; cy = sc.cycles; cy.device = "CPU"; cy.samples = samples; cy.use_denoising = True; cy.max_bounces = 4
+        r.resolution_x, r.resolution_y, r.resolution_percentage = W, H, 100; r.film_transparent = True; r.use_persistent_data = True
+        r.image_settings.file_format, r.image_settings.color_mode = "PNG", "RGBA"; sc.view_settings.view_transform = "Standard"
+
+    def snap(self, path, background=None):
+        """Take the picture that `aim` set up."""
+        self.scene.render.filepath = str(path); bpy.ops.render.render(write_still=True)
+        two = (self._hex(background),) * 2 if background else self._sky
+        if two:
+            from PIL import Image, ImageColor
+            i = Image.open(path).convert("RGBA"); a, b = (ImageColor.getrgb(x) for x in two); col = Image.new("RGB", (1, i.height))
+            for y in range(i.height): col.putpixel((0, y), tuple(round(a[k] + (b[k] - a[k]) * y / max(1, i.height - 1)) for k in range(3)))
+            p = col.resize(i.size).convert("RGBA"); p.alpha_composite(i); p.convert("RGB").save(path)
+        return path
+
     def shoot(self, path, size=(1000, 1000), samples=48, around=0, above=14, margin=1.12, background=None, points=None):
         """Light it and take the picture. around: degrees round the piece; above: how far the camera looks down."""
-        sc = self.scene; pts = points or self.bounds(); lo, hi = (Vector(f(p[i] for p in pts) for i in range(3)) for f in (min, max)); mid = (lo + hi) / 2
-        for o in [o for o in sc.objects if o.type in ("LIGHT", "CAMERA")]: bpy.data.objects.remove(o, do_unlink=True)
-        span = max((hi - lo).length / 3.6, .3); z = mid.z; k = span * span; S = lambda x, y, h: (mid.x + x * span, mid.y + y * span, z + h * span)
-        # one warm lamp high on the left does most of the work; two big soft ones keep the shadows gentle
-        self._lamp(S(-6, -4, 6), 3.2 * span, 760 * k, "#FFF8EE", mid); self._lamp(S(7, -6, 2), 7 * span, 170 * k, "#FFDDE3", mid)
-        self._lamp(S(2, 7, 5), 5 * span, 240 * k, "#FFEFEA", mid)
-        w = bpy.data.worlds.new("sky"); sc.world = w; w.use_nodes = True; b = w.node_tree.nodes["Background"].inputs
-        b[0].default_value, b[1].default_value = _linear(self.palette["sky"]), .6
-        W, H = size; cam = bpy.data.cameras.new("camera"); co = bpy.data.objects.new("camera", cam); sc.collection.objects.link(co); sc.camera = co
-        cam.sensor_fit = "HORIZONTAL" if W >= H else "VERTICAL"; cam.angle = math.radians(12)
-        a, e = math.radians(around), math.radians(above); away = Vector((math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)))
-        right = Vector((math.cos(a), math.sin(a), 0)); up = right.cross(-away)
-        pts = [p - mid for p in pts]
-        if not points:  # centre what the camera sees; a turning piece keeps one centre instead
-            shift = sum((d * (min(p.dot(d) for p in pts) + max(p.dot(d) for p in pts)) / 2 for d in (right, up)), Vector((0, 0, 0)))
-            pts = [p - shift for p in pts]; mid = mid + shift
-        need = max(max(abs(p.dot(right)) for p in pts) * 2 * (max(W, H) / W), max(abs(p.dot(up)) for p in pts) * 2 * (max(W, H) / H)) * margin
-        co.location = mid + away * (need / 2 / math.tan(cam.angle / 2) + (hi - lo).length / 4); co.rotation_euler = (-away).to_track_quat("-Z", "Y").to_euler()
-        r = sc.render; r.engine = "CYCLES"; cy = sc.cycles; cy.device = "CPU"; cy.samples = samples; cy.use_denoising = True; cy.max_bounces = 4
-        r.resolution_x, r.resolution_y, r.resolution_percentage = W, H, 100; r.film_transparent = True
-        r.image_settings.file_format, r.image_settings.color_mode = "PNG", "RGBA"; sc.view_settings.view_transform = "Standard"
-        r.filepath = str(path); bpy.ops.render.render(write_still=True)
-        if background:
-            from PIL import Image
-            i = Image.open(path).convert("RGBA"); p = Image.new("RGBA", i.size, self.palette.get(background, background)); p.alpha_composite(i); p.convert("RGB").save(path)
-        return path
+        self.aim(size, samples, around, above, margin, points); return self.snap(path, background)
 
 
 # so that a piece needs only one import

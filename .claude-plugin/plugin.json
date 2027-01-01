@@ -1,0 +1,9 @@
+{
+  "name": "clay-studio",
+  "version": "2.0.0",
+  "description": "Make hand-pressed clay icons, illustrations, lettering and whole scenes, still or animated, from a few words.",
+  "author": {"name": "Clay Studio contributors"},
+  "license": "MIT",
+  "keywords": ["clay", "icons", "illustration", "animation", "typography", "blender"],
+  "skills": ["./"]
+}

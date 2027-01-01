@@ -1,3 +1,5 @@
 bpy==5.3.1
 shapely>=2.0
 pillow>=10
+imageio-ffmpeg>=0.6
+fonttools>=4.50

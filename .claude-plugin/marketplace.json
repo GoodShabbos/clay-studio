@@ -1,0 +1,6 @@
+{
+  "name": "clay-studio",
+  "description": "Hand-pressed clay pictures and films, made with AI.",
+  "owner": {"name": "Clay Studio contributors"},
+  "plugins": [{"name": "clay-studio", "source": "./", "description": "Make clay icons, illustrations, lettering and scenes, still or animated."}]
+}

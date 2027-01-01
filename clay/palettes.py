@@ -22,3 +22,13 @@ PALETTES = {
         "base": "#C6DFE8", "sky": "#F1F7FF",
     },
 }
+
+# The time of day. Each lamp: (where it stands, how big and soft it is, how strong, its colour). soft: light from all around.
+# sky None means the palette's own.
+MOODS = {
+    "day": {"sky": None, "soft": .6, "lamps": [((-6, -4, 6), 3.2, 760, "#FFF8EE"), ((7, -6, 2), 7, 170, "#FFDDE3"), ((2, 7, 5), 5, 240, "#FFEFEA")]},
+    "morning": {"sky": "#FFEFE2", "soft": .6, "lamps": [((-8, -3, 3.4), 3, 800, "#FFE3B8"), ((7, -6, 2), 7, 170, "#DCE6FF"), ((2, 7, 5), 5, 260, "#FFE9D2")]},
+    "dusk": {"sky": "#CDBBE6", "soft": .55, "lamps": [((-8, -2.5, 2.6), 2.6, 760, "#FFBE8C"), ((7, -6, 3), 7, 150, "#B7A6F0"), ((3, 7, 4), 5, 240, "#FF9E8A")]},
+    "night": {"sky": "#6F86C9", "soft": .22, "lamps": [((-5, -4, 7), 3, 230, "#A9C0FF"), ((7, -6, 2), 7, 40, "#8C8FE0"), ((2, 7, 5), 5, 130, "#9DB4FF")]},
+    "cosy": {"sky": "#FFD9B0", "soft": .32, "lamps": [((-5, -5, 5), 3.6, 520, "#FFCF94"), ((7, -5, 2), 7, 90, "#FFB7A0"), ((2, 7, 5), 5, 130, "#FFD9B5")]},
+}
