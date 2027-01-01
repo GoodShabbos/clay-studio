@@ -8,7 +8,7 @@ COMING = ("pop", "drop", "rise", "spin", "press")
 
 
 def make(c, text="hello", font="round", colours="hot,yellow,green,blue,pink", arch=0, how="wave", stand=0):
-    c.text(text, colours.split(","), font=font, arch=arch)
+    c.text(text, colours.split(","), font=font, arch=arch, standing=bool(stand))
     if stand:  # a long low base of clay under the words
         half = max(abs(p.obj.location.x) for p in c.parts("word")) + .9
         c.block(half * 2, 1.3, .4, "base", at=(0, 0, -.38))["stand"] = 1

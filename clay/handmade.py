@@ -34,7 +34,7 @@ class Handmade(Film):
         to_eye = Vector((math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e))); up = to_eye.cross(right); self.eye, self.up = to_eye, up
         self.way = (right * .62 + up * .68 + to_eye * .42).normalized()  # the arm comes from the upper right, out of the way
         lo, hi = (Vector(f(p[i] for p in self.box) for i in range(3)) for f in (min, max)); wide = self.first["wide"] if self.first else (hi - lo).length
-        self.far = wide * .95; self.hand_size = wide * (.17 if self.first else .24)
+        self.far = wide * .95; self.hand_size = wide * .17 if self.first else min(wide * .24, (hi.z - lo.z) * .8)
         # every lump hangs from its own hook, so that pressing squashes it straight down whatever it was part of
         for l in self.lumps:
             l.foot = Vector((l.mid.x, l.mid.y, l.lo.z)); l.hook = bpy.data.objects.new("hook", None); c.scene.collection.objects.link(l.hook); l.hook.location = l.foot

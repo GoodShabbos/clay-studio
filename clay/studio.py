@@ -274,9 +274,10 @@ class Studio:
         f += [tuple(reversed(range(V))), tuple(range(U * V, U * V + V))]
         return self._add(v, f, colour, at, turn, smooth=2, lumpy=.5)
 
-    def text(self, words, colour="hot", size=1, thick=.34, font="round", at=(0, 0, 0), turn=(0, 0, 0), arch=0, gap=.04, line=1.45, crooked=1, name="word"):
+    def text(self, words, colour="hot", size=1, thick=.34, font="round", at=(0, 0, 0), turn=(0, 0, 0), arch=0, gap=.04, line=1.45, crooked=1, standing=False, name="word"):
         """Chunky letters standing on `at`, each its own lump of clay. colour: one, or a list to go through. size: height of a
         capital. font: round, chunky, storybook or a .ttf file. arch: degrees the line bends up. crooked: 0 straight, 1 by hand.
+        standing: the bottom line is on a shelf, so letters with tails (g, j, p, q, y) are lifted to stand on them.
         Gives a list of Parts, one a letter, which turn about the middle of their feet; find them again with c.parts(name)."""
         from .letters import layout
         colours = [colour] if isinstance(colour, str) else list(colour); made = []; r = random.Random(words); letters = layout(words, size, font, gap, line)
@@ -285,6 +286,7 @@ class Studio:
         with self.group(at=at, turn=turn, name=name):
             for i, (ch, shape, x, z) in enumerate(letters):
                 lean = r.uniform(-4, 4) * crooked; up = r.uniform(-.02, .02) * size * crooked; spin = r.uniform(-5, 5) * crooked
+                if standing and z == 0 and shape.bounds[1] < -.08 * size: up -= shape.bounds[1]
                 if arch:
                     a = math.radians(arch) / 2; R = half / math.sin(a); q = x / half * a; x, z = (R + z) * math.sin(q), (R + z) * math.cos(q) - R * math.cos(a); lean += math.degrees(q)
                 with self.group(at=(x, 0, z + up), turn=(0, lean, spin), name=f"{name}{i}") as _:

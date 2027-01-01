@@ -33,7 +33,8 @@ def move(c, t):
     lettering(c.parts("title"), t, "breathe", every=4)       # from clay.motion
 ```
 
-`size` is the height of a capital. Also: `thick`, `gap` (between letters), `line` (between lines), `crooked` (0 straight, 1 by hand).
+`size` is the height of a capital. Also: `thick`, `gap` (between letters), `line` (between lines), `crooked` (0 straight, 1 by hand),
+`standing=True` (when they stand on something: letters with tails, like y and g, are lifted so the tail is not buried).
 Each letter is a part (`title0`, `title1`, ...) standing on its own feet, so it can be posed alone.
 
 ## Good lettering
