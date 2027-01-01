@@ -98,7 +98,7 @@ git clone https://github.com/GoodShabbos/clay-studio ~/.claude/skills/clay-studi
 ```
 
 **2. Ask.** Something like *“make me a clay teapot with a heart on it”*. The first time, your helper fetches Blender's engine, a few hundred
-megabytes, into a folder of its own. You don't need Blender, a graphics card or any drawing skill.
+megabytes, into a folder of its own (about 1.3 GB once unpacked, shared by all your projects). You don't need Blender, a graphics card or any drawing skill.
 
 <details>
 <summary><b>What your computer needs</b></summary>
@@ -106,6 +106,8 @@ megabytes, into a folder of its own. You don't need Blender, a graphics card or 
 
 Windows, a Mac with an Apple chip, or Linux, with either [uv](https://docs.astral.sh/uv/) (which fetches the right Python by itself) or
 **Python 3.13** exactly, the version Blender's engine is built for.
+
+Allow about 1.5 GB of disk space. It all lives in `.clay-studio` in your home folder; delete that folder to remove it.
 
 To set it up yourself, in the studio's folder:
 

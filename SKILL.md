@@ -13,7 +13,7 @@ photographs it. No image generator is involved, so every piece can be changed, r
 `CLAY` below means `python <this skill's folder>/run.py`. Run it from the person's own folder: pieces are saved in `pieces/` and
 `scenes/` there, and pictures in `out/`. (Working inside the studio's own repository, `python -m clay` does the same.)
 
-If it says it is not set up, run `CLAY setup` once. It downloads a few hundred megabytes, so tell the person first. Then `CLAY list`
+If it says it is not set up, run `CLAY setup` once. It downloads a few hundred megabytes and takes about 1.3 GB of disk, so tell the person first. Then `CLAY list`
 shows what already exists; reuse it.
 
 ## Which kind?
