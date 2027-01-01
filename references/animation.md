@@ -62,8 +62,9 @@ Move it slowly (`ease` or `keys` over seconds, `wide` changing by a fifth or so)
 
 ## How long it takes
 
-On an ordinary 4-core computer with no graphics card: an icon about 1 to 2 seconds a frame; a full scene at 1280x720 about 5 to 9. So a
-2 second icon loop takes under a minute, and a 10 second scene 10 to 20 minutes. Run long ones in the background.
+Measured on a 4-core computer with no graphics card: an icon at 512x512 takes 3 to 4 seconds a frame, so a 2 second loop is under two minutes. A full
+scene takes about 16 seconds a frame at 1280x720 and 11 at 960x540, so a 10 second film is 20 to 35 minutes. Run long ones in the background, and
+settle everything in the storyboard and preview first. `--samples 16` is a little cleaner but takes nearly twice as long.
 Frames are kept in `out/.frames`. A stopped film carries on where it was, and after a change only frames that look different are made again.
 
 Output: `--to webp,gif,mp4,webm` (several at once). WebP and WebM keep a see-through background with soft edges; GIF has hard edges; MP4 has

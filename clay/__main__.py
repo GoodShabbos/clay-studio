@@ -162,7 +162,7 @@ def preview(f, n, o):
 
 
 def animate(f, n, o):
-    warn_join(f); fps = o.fps or f.fps; files = f.frames(fps, size_of(o.size) if o.size else f.size or (512, 512), o.samples or (16 if f.first else 24), o.background)
+    warn_join(f); fps = o.fps or f.fps; files = f.frames(fps, size_of(o.size) if o.size else f.size or (512, 512), o.samples or (10 if f.first else 24), o.background)
     for kind in (o.to or ("mp4" if f.first else "webp")).split(","): yield save_film(files, OUT / f"{n}.{kind.strip()}", fps, f.loop, o.background or "#FDF6F0")
 
 

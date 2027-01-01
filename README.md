@@ -143,7 +143,7 @@ Then keep talking to it: *“rounder”*, *“warmer light”*, *“let her wave
 | **Lettering** | see-through PNG | WebP, GIF or MP4 |
 | **Scene** | PNG, any size | MP4 or WebP |
 
-Still pictures take seconds to a minute. An icon loop takes about a minute, and ten seconds of a full scene ten to twenty minutes on an ordinary
+Still pictures take seconds to a minute. An icon loop takes a couple of minutes, and ten seconds of a full scene 20 to 35 minutes on an ordinary
 computer. Your helper shows you a storyboard first, so you never wait for the wrong film.
 
 ## How it works
