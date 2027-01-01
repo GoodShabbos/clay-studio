@@ -70,6 +70,19 @@ if __name__ == "__main__":
     print("ok  lettering settles or joins")
     h = Handmade("bird", rough=True, steps=5); assert len(h.lumps) == 5; h.at(h.seconds); bpy.context.view_layer.update()
     assert all((l.hook.location - l.foot).length < 1e-6 and not l.objs[0].hide_render for l in h.lumps); print("ok  the hand leaves everything in place")
+    # every letter is there, with as many holes as it should have
+    import string
+    for font in ("round", "chunky", "storybook"):
+        c = Studio(detail=.03); all_ = string.ascii_letters + string.digits + "&?!.,'"; c.text(all_, font=font); c.settle()
+        from clay.letters import layout
+        holes = {ch: sum(len(q.interiors) for q in getattr(p, "geoms", [p])) for ch, p, _, _ in layout(all_, 1, font)}
+        bits = {ch: len(getattr(p, "geoms", [p])) for ch, p, _, _ in layout(string.ascii_letters + string.digits, 1, font)}
+        assert all(n == (2 if ch in "ij" else 1) for ch, n in bits.items()), f"{font} has a broken letter: {bits}"
+        for part, (ch, p, _, _) in zip(c.parts("word"), layout(all_, 1, font)):
+            bits = [o for o in part.obj.children if o.type == "MESH"]; wide = max(v.co.x for o in bits for v in o.data.vertices) - min(v.co.x for o in bits for v in o.data.vertices)
+            assert abs(wide - (p.bounds[2] - p.bounds[0])) < .15, f"the {ch} of {font} is not whole"
+        assert holes["8"] == 2 and holes["O"] == holes["D"] == holes["e"] == 1 and holes["f"] == 0, f"{font}: {holes}"
+    print("ok  every letter of every font is whole")
     from PIL import Image
     with tempfile.TemporaryDirectory() as d:
         for k in range(4): Image.new("RGBA", (40, 30), (200, 60 * k, 90, 255 if k else 0)).save(f"{d}/{k}.png")

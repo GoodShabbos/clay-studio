@@ -3,7 +3,8 @@ import functools
 import pathlib
 
 from shapely.affinity import scale, translate
-from shapely.geometry import Polygon
+from shapely.geometry import MultiPolygon, Polygon
+from shapely.ops import unary_union
 
 FONTS = pathlib.Path(__file__).resolve().parent.parent / "fonts"
 NAMES = {"round": "Fredoka.ttf", "chunky": "LilitaOne.ttf", "storybook": "Caprasimo.ttf"}
@@ -39,12 +40,27 @@ def _trace(glyphs, name):
     # solid parts run one way round and holes the other; the biggest ring is always solid
     def area(r): return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(r, r[1:] + r[:1]))
     if not rings: return Polygon()
-    way = area(max(rings, key=lambda r: abs(area(r)))) > 0; solid = Polygon(); holes = Polygon()
+    way = area(max(rings, key=lambda r: abs(area(r)))) > 0; solid = Polygon(); twice = Polygon(); holes = Polygon()
     for r in rings:
         p = Polygon(r).buffer(0)
-        if (area(r) > 0) == way: solid = solid.union(p)
+        if (area(r) > 0) == way: twice = twice.union(solid.intersection(p)); solid = solid.union(p)
         else: holes = holes.union(p)
-    return solid.difference(holes)
+    return solid.difference(holes).union(twice)  # a stroke laid across a hole, like the bar of a B, stays
+
+
+def _open(p, size):
+    """Widen the narrow gaps in a letter, such as the mouth of an f or an e, which soft clay would close up."""
+    parts = lambda q: [b for b in getattr(q, "geoms", [q]) if b.area > .004 * size * size]
+    whole = unary_union([Polygon(q.exterior) for q in parts(p)])
+    # where strokes overlap, slivers are left that are not really holes
+    holes = [q for q in getattr(whole.difference(p), "geoms", [whole.difference(p)]) if q.area > .002 * size * size]
+    for g, more in ((.04, .022), (.03, .012), (0, 0)):
+        gaps = whole.buffer(g * size).buffer(-g * size).difference(whole); r = .02 * size
+        wide = [q.buffer(more * size) for q in getattr(gaps, "geoms", [gaps]) if q.area > .0025 * size * size]  # smaller ones are only corners
+        cut = whole.difference(unary_union(wide)).buffer(-r).buffer(2 * r).buffer(-r) if wide else whole
+        if len(parts(cut)) == len(parts(whole)): break  # never let it break a letter apart
+    bits = parts(cut.difference(unary_union(holes)))
+    return bits[0] if len(bits) == 1 else MultiPolygon(bits)
 
 
 def layout(text, size, font="round", gap=.04, line=1.45):
@@ -57,7 +73,7 @@ def layout(text, size, font="round", gap=.04, line=1.45):
         x, done = 0, []
         for ch in row:
             g = cmap[ord(ch)]; wide = glyphs[g].width * k; p = _trace(glyphs, g)
-            if not p.is_empty: p = scale(p, k, k, origin=(0, 0)); mid = (p.bounds[0] + p.bounds[2]) / 2; done.append((ch, translate(p, -mid), x + mid))
+            if not p.is_empty: p = _open(scale(p, k, k, origin=(0, 0)), size); mid = (p.bounds[0] + p.bounds[2]) / 2; done.append((ch, translate(p, -mid), x + mid))
             x += wide + gap * size
         if done:
             lo, hi = done[0][1].bounds[0] + done[0][2], done[-1][1].bounds[2] + done[-1][2]

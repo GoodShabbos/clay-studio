@@ -47,7 +47,7 @@ class Studio:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         self.scene, self.palette, self.detail, self.dents = bpy.context.scene, PALETTES[palette], detail, dents
         self.rnd, self._mats, self._at = random.Random(seed), {}, [None]
-        self._parts, self._placed, self._view, self._mood, self._sky, self._rig, self._stands = {}, {}, None, "day", None, None, True; self._making, self._roots = [], []
+        self._parts, self._placed, self._view, self._mood, self._sky, self._rig, self._stands = {}, {}, None, "day", None, None, True; self._making, self._roots, self.recut = [], [], 0
         self.wobble = bpy.data.textures.new("wobble", "CLOUDS")
         self.wobble.noise_scale, self.wobble.noise_depth = .55, 1
 
@@ -149,6 +149,8 @@ class Studio:
         """Bake every new part: its dents become part of it, and it can move without its surface changing."""
         bpy.context.view_layer.update(); deps = bpy.context.evaluated_depsgraph_get()
         new = [(o, bpy.data.meshes.new_from_object(o.evaluated_get(deps), depsgraph=deps)) for o in self.scene.objects if o.type == "MESH" and "done" not in o and "hole" not in o]
+        for i, (o, me) in enumerate(new):
+            if "holes" in o: new[i] = o, self._check_cut(o, me)
         for o, me in new:
             old = o.data; o.modifiers.clear(); o.data = me; o["done"] = 1; o.color = (0, 0, 0, 1)
             n = len(me.vertices)
@@ -158,6 +160,27 @@ class Studio:
                 v = v.reshape(-1, 3) @ w[:3, :3].T + w[:3, 3]; me.attributes.new("rest", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", v.ravel().astype("f"))
             if not old.users: bpy.data.meshes.remove(old)
         for h in [o for o in self.scene.objects if "hole" in o]: bpy.data.objects.remove(h, do_unlink=True)
+
+    def _check_cut(self, o, me):
+        """Now and then a cut goes wrong: it swallows the part, or keeps the plug and not the letter. A good one has the right
+        amount of clay and the right number of holes; if not, cut again another way and keep the best."""
+        import bmesh
+
+        def wrong(me):
+            if len(me.vertices) < 9: return 9
+            bm = bmesh.new(); bm.from_mesh(me); v = abs(bm.calc_volume()); bm.free()
+            return abs(v / o["clay"] - 1) + .2 * (2 - 2 * o["holes"] != len(me.vertices) - len(me.edges) + len(me.polygons))
+
+        best, cuts = wrong(me), [m for m in o.modifiers if m.type == "BOOLEAN"]
+        for solver, nudge in (("MANIFOLD", 1), ("EXACT", 1.004), ("MANIFOLD", 1.004), ("EXACT", .994)):
+            if best < .2: break
+            for m in cuts: m.solver, m.object.scale = solver, (nudge, 1, nudge)
+            bpy.context.view_layer.update(); deps = bpy.context.evaluated_depsgraph_get(); self.recut += 1
+            other = bpy.data.meshes.new_from_object(o.evaluated_get(deps), depsgraph=deps); w = wrong(other)
+            if w < best: me, other, best = other, me, w
+            bpy.data.meshes.remove(other)
+        if best > .7: raise ValueError("a part with a hole could not be cut: make it fatter, or its holes smaller")
+        return me
 
     def rest(self):
         """Put every posed part back to how it was made."""
@@ -210,6 +233,7 @@ class Studio:
             f = [tuple(range(n)), tuple(range(2*n - 1, n - 1, -1))] + [(i, i + n, (i+1) % n + n, (i+1) % n) for i in range(n)]
             b = q.bounds; narrow = min(b[2] - b[0], b[3] - b[1])
             o = self._add(v, f, colour, at, turn, min(thick * .42, narrow * .25, .12) if soft is None else min(soft, thick * .48), lumpy=min(1, narrow * 1.5))
+            if q.interiors: o["holes"], o["clay"] = len(q.interiors), q.area * thick
             for hole in q.interiors:
                 self._cut(o, list(hole.coords)[:-1], thick)
         return o
